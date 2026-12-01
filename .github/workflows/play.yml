@@ -1,0 +1,63 @@
+name: Optional Google Play CD
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing signed GitHub release tag, e.g. v1.0.0'
+        required: true
+        type: string
+concurrency:
+  group: play-release
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  internal:
+    if: inputs.tag != 'v1.2.0' && inputs.tag != 'v0.1.0'
+    runs-on: ubuntu-latest
+    environment: play-internal
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download AAB
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release download "$TAG" --pattern '*.aab' --dir release
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: gem install fastlane --no-document
+      - name: Upload to internal track
+        env:
+          PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -eu
+          umask 077
+          test -n "$PLAY_JSON"
+          printf '%s' "$PLAY_JSON" > "$RUNNER_TEMP/play.json"
+          trap 'rm -f "$RUNNER_TEMP/play.json"' EXIT
+          fastlane supply --package_name kz.automarket.app --json_key "$RUNNER_TEMP/play.json" --aab release/app-release.aab --track internal --release_status completed --skip_upload_metadata true --skip_upload_images true --skip_upload_screenshots true
+  production:
+    needs: internal
+    runs-on: ubuntu-latest
+    environment: play-production
+    steps:
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: gem install fastlane --no-document
+      - name: Promote internal to production at 1 percent
+        env:
+          PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -eu
+          umask 077
+          test -n "$PLAY_JSON"
+          printf '%s' "$PLAY_JSON" > "$RUNNER_TEMP/play.json"
+          trap 'rm -f "$RUNNER_TEMP/play.json"' EXIT
+          fastlane supply --package_name kz.automarket.app --json_key "$RUNNER_TEMP/play.json" --track internal --track_promote_to production --track_promote_release_status inProgress --rollout 0.01 --skip_upload_apk true --skip_upload_aab true --skip_upload_metadata true --skip_upload_images true --skip_upload_screenshots true
